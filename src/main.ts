@@ -3,6 +3,8 @@ import { GpuUnavailableError, initGpu } from './gpu/device.ts'
 import { configureCanvas, observeCanvasSize } from './gpu/canvas.ts'
 import { CameraUniform } from './gpu/camera-uniform.ts'
 import { uploadSplats, type SplatBuffers } from './gpu/splat-buffers.ts'
+import { GpuTimer } from './gpu/gpu-timer.ts'
+import { StatsPanel } from './ui/stats-panel.ts'
 import { OrbitCamera } from './camera/orbit-camera.ts'
 import { attachOrbitControls } from './camera/orbit-controls.ts'
 import { loadPly } from './io/loadPly.ts'
@@ -19,9 +21,10 @@ const canvas = document.querySelector<HTMLCanvasElement>('#gpu-canvas')!
 const camera = new OrbitCamera()
 attachOrbitControls(canvas, camera)
 let scene: { name: string; data: SplatData } | null = null
+const stats = new StatsPanel()
 
 /** Per-device resources; null while there is no working device. */
-let gpu: { device: GPUDevice; camera: CameraUniform; splats: SplatBuffers | null } | null = null
+let gpu: { device: GPUDevice; camera: CameraUniform; timer: GpuTimer; splats: SplatBuffers | null } | null = null
 
 let recoveryAttempts = 0
 
@@ -36,7 +39,9 @@ async function start(): Promise<void> {
   const { device } = await initGpu()
   const { context } = configureCanvas(canvas, device)
   const stopObserving = observeCanvasSize(canvas, device)
-  gpu = { device, camera: new CameraUniform(device), splats: null }
+  const timer = new GpuTimer(device, (timings) => stats.setPassTimings(timings))
+  stats.setGpuTimingSupported(timer.supported)
+  gpu = { device, camera: new CameraUniform(device), timer, splats: null }
 
   if (scene) {
     try {
@@ -51,12 +56,15 @@ async function start(): Promise<void> {
   }
 
   let frameId = 0
-  const frame = () => {
+  const frame = (now: number) => {
+    stats.tickFrame(now)
     gpu!.camera.update(camera, canvas.width, canvas.height)
+    timer.beginFrame()
 
     const encoder = device.createCommandEncoder({ label: 'frame' })
     const pass = encoder.beginRenderPass({
       label: 'clear',
+      timestampWrites: timer.passWrites('clear'),
       colorAttachments: [
         {
           view: context.getCurrentTexture().createView(),
@@ -67,8 +75,11 @@ async function start(): Promise<void> {
       ],
     })
     // Splat rendering plugs in here: gpu.camera.buffer + gpu.splats.
+    // Time each new pass with `timestampWrites: timer.passWrites('<name>')`.
     pass.end()
+    timer.resolve(encoder)
     device.queue.submit([encoder.finish()])
+    timer.afterSubmit()
     frameId = requestAnimationFrame(frame)
   }
   frameId = requestAnimationFrame(frame)
@@ -82,6 +93,7 @@ async function start(): Promise<void> {
     clearTimeout(resetAttempts)
     stopObserving()
     context.unconfigure()
+    gpu?.timer.destroy()
     gpu = null // buffers belong to the lost device; nothing to destroy
 
     if (info.reason === 'destroyed') {
@@ -126,6 +138,7 @@ async function loadFile(file: File) {
     scene = { name: file.name, data }
     camera.frame(data.position)
     uploadScene()
+    stats.setScene(data.count, data.shDegree)
 
     const ms = (performance.now() - t0).toFixed(0)
     setStatus(`${file.name}: ${data.count.toLocaleString()} splats, SH degree ${data.shDegree} · loaded in ${ms} ms`)

@@ -41,7 +41,11 @@ export async function initGpu(): Promise<Gpu> {
     maxBufferSize: adapter.limits.maxBufferSize,
   }
 
-  const device = await adapter.requestDevice({ requiredLimits })
+  // Optional: per-pass GPU timing. Not every adapter/browser exposes it.
+  const requiredFeatures: GPUFeatureName[] = adapter.features.has('timestamp-query') ? ['timestamp-query'] : []
+
+  const device = await adapter.requestDevice({ requiredLimits, requiredFeatures })
+  console.info(`[gpu] timestamp-query: ${device.features.has('timestamp-query') ? 'enabled' : 'unavailable'}`)
 
   console.info('[gpu] limits', {
     maxStorageBufferBindingSize: {
