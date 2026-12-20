@@ -13,7 +13,36 @@
  */
 
 // ---------------------------------------------------------------------------
-// Splat attribute buffers (produced by src/io/ply.ts, uploaded once per scene)
+// Camera uniform (src/gpu/camera-uniform.ts, WGSL in src/shaders/camera.wgsl)
+// ---------------------------------------------------------------------------
+//
+// struct Camera {                 offset  size  align
+//   view: mat4x4<f32>,            0       64    16
+//   proj: mat4x4<f32>,            64      64    16
+//   focal: vec2<f32>,             128     8     8
+//   viewport: vec2<f32>,          136     8     8
+// }                               struct align 16, size 144 (no padding needed)
+//
+// Usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST.
+// Written by the CPU every frame; read as var<uniform> camera: Camera.
+//
+// Conventions:
+//   - Matrices are column-major (m[col*4 + row]), matching WGSL mat4x4.
+//   - view: world -> view, right-handed. Camera looks down -Z, +X right, +Y up,
+//     so points in front of the camera have NEGATIVE view-space z.
+//   - proj: view -> clip, WebGPU depth range [0, 1] (near -> 0, far -> 1).
+//   - focal: (fx, fy) in pixels; fy = 0.5 * viewport.y / tan(fovY / 2), fx = fy (square pixels).
+//   - viewport: (width, height) of the canvas in device pixels.
+
+export const CAMERA_VIEW_OFFSET = 0
+export const CAMERA_PROJ_OFFSET = 64
+export const CAMERA_FOCAL_OFFSET = 128
+export const CAMERA_VIEWPORT_OFFSET = 136
+export const CAMERA_SIZE = 144
+export const CAMERA_FLOATS = CAMERA_SIZE / 4
+
+// ---------------------------------------------------------------------------
+// Splat attribute buffers (produced by src/io/ply.ts, uploaded by src/gpu/splat-buffers.ts)
 // ---------------------------------------------------------------------------
 //
 // Structure-of-arrays: one storage buffer per attribute, splat i at index i.
