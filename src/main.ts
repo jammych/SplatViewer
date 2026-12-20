@@ -1,60 +1,76 @@
 import './style.css'
-import heroImg from './assets/hero.png'
-import typescriptLogo from './assets/typescript.svg'
-import viteLogo from './assets/vite.svg'
-import { setupCounter } from './counter.ts'
+import { GpuUnavailableError, initGpu } from './gpu/device.ts'
+import { configureCanvas, observeCanvasSize } from './gpu/canvas.ts'
+import { clearMessage, showError, showNotice } from './ui/error.ts'
 
-document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
-<section id="center">
-  <div class="hero">
-    <img src="${heroImg}" class="base" width="170" height="179">
-    <img src="${typescriptLogo}" class="framework" alt="TypeScript logo"/>
-    <img src="${viteLogo}" class="vite" alt="Vite logo" />
-  </div>
-  <div>
-    <h1>Get started</h1>
-    <p>Edit <code>src/main.ts</code> and save to test <code>HMR</code></p>
-  </div>
-  <button id="counter" type="button" class="counter"></button>
-</section>
+const MAX_RECOVERY_ATTEMPTS = 3
+const canvas = document.querySelector<HTMLCanvasElement>('#gpu-canvas')!
 
-<div class="ticks"></div>
+let recoveryAttempts = 0
 
-<section id="next-steps">
-  <div id="docs">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#documentation-icon"></use></svg>
-    <h2>Documentation</h2>
-    <p>Your questions, answered</p>
-    <ul>
-      <li>
-        <a href="https://vite.dev/" target="_blank">
-          <img class="logo" src="${viteLogo}" alt="" />
-          Explore Vite
-        </a>
-      </li>
-      <li>
-        <a href="https://www.typescriptlang.org" target="_blank">
-          <img class="button-icon" src="${typescriptLogo}" alt="">
-          Learn more
-        </a>
-      </li>
-    </ul>
-  </div>
-  <div id="social">
-    <svg class="icon" role="presentation" aria-hidden="true"><use href="/icons.svg#social-icon"></use></svg>
-    <h2>Connect with us</h2>
-    <p>Join the Vite community</p>
-    <ul>
-      <li><a href="https://github.com/vitejs/vite" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#github-icon"></use></svg>GitHub</a></li>
-      <li><a href="https://chat.vite.dev/" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#discord-icon"></use></svg>Discord</a></li>
-      <li><a href="https://x.com/vite_js" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#x-icon"></use></svg>X.com</a></li>
-      <li><a href="https://bsky.app/profile/vite.dev" target="_blank"><svg class="button-icon" role="presentation" aria-hidden="true"><use href="/icons.svg#bluesky-icon"></use></svg>Bluesky</a></li>
-    </ul>
-  </div>
-</section>
+async function start(): Promise<void> {
+  const { device } = await initGpu()
+  const { context } = configureCanvas(canvas, device)
+  const stopObserving = observeCanvasSize(canvas, device)
 
-<div class="ticks"></div>
-<section id="spacer"></section>
-`
+  if (import.meta.env.DEV) {
+    ;(window as unknown as { __splat: unknown }).__splat = { device, context }
+  }
 
-setupCounter(document.querySelector<HTMLButtonElement>('#counter')!)
+  let frameId = 0
+  const frame = () => {
+    const encoder = device.createCommandEncoder({ label: 'frame' })
+    const pass = encoder.beginRenderPass({
+      label: 'clear',
+      colorAttachments: [
+        {
+          view: context.getCurrentTexture().createView(),
+          clearValue: { r: 0.07, g: 0.07, b: 0.08, a: 1 },
+          loadOp: 'clear',
+          storeOp: 'store',
+        },
+      ],
+    })
+    // Splat rendering plugs in here.
+    pass.end()
+    device.queue.submit([encoder.finish()])
+    frameId = requestAnimationFrame(frame)
+  }
+  frameId = requestAnimationFrame(frame)
+
+  clearMessage()
+  // A device that has run for a while counts as a successful recovery.
+  const resetAttempts = setTimeout(() => (recoveryAttempts = 0), 5000)
+
+  device.lost.then((info) => {
+    cancelAnimationFrame(frameId)
+    clearTimeout(resetAttempts)
+    stopObserving()
+    context.unconfigure()
+
+    if (info.reason === 'destroyed') {
+      console.info('[gpu] device destroyed intentionally')
+      return
+    }
+
+    console.warn(`[gpu] device lost: ${info.message}`)
+    if (recoveryAttempts >= MAX_RECOVERY_ATTEMPTS) {
+      showError('GPU device lost', `Recovery failed after ${MAX_RECOVERY_ATTEMPTS} attempts. ${info.message}`)
+      return
+    }
+    recoveryAttempts++
+    showNotice('GPU device lost — recovering…', info.message)
+    start().catch(fail)
+  })
+}
+
+function fail(err: unknown) {
+  console.error(err)
+  if (err instanceof GpuUnavailableError) {
+    showError(err.message, err.hint)
+  } else {
+    showError('Failed to initialise WebGPU', err instanceof Error ? err.message : String(err))
+  }
+}
+
+start().catch(fail)
