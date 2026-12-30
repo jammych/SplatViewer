@@ -2,6 +2,9 @@ import { add, cross, lookAt, normalize, perspective, scale, sub, type Vec3 } fro
 
 const MAX_PITCH = (89 * Math.PI) / 180
 
+/** World up for scenes that don't specify one. Many 3DGS scenes come from COLMAP, which is y-down. */
+const DEFAULT_UP: Vec3 = [0, -1, 0]
+
 /**
  * Orbit camera around a target point. Pure state + math; input lives in orbit-controls.ts.
  * Conventions (also in src/gpu/layout.ts): right-handed, view space looks down -Z,
@@ -15,8 +18,8 @@ export class OrbitCamera {
   /** Elevation above the plane perpendicular to up, radians. */
   pitch = 0.3
   fovY = (50 * Math.PI) / 180
-  /** World up. Many 3DGS scenes come from COLMAP, which is y-down: flipUp() helps there. */
-  up: Vec3 = [0, -1, 0]
+  /** World up, unit length. Set per scene by frame(); flipUp() reverses it. */
+  up: Vec3 = [...DEFAULT_UP]
   /** Rough scene size, used for near/far planes and zoom limits. */
   sceneRadius = 5
 
@@ -81,8 +84,9 @@ export class OrbitCamera {
     this.up = scale(this.up, -1) as Vec3
   }
 
-  /** Frames a point cloud, ignoring outliers (common in 3DGS captures). */
-  frame(positions: Float32Array) {
+  /** Frames a point cloud, ignoring outliers (common in 3DGS captures). `up` is the scene's up direction. */
+  frame(positions: Float32Array, up: Vec3 = DEFAULT_UP) {
+    this.up = normalize(up)
     const count = positions.length / 3
     if (count === 0) return
     const step = Math.max(1, Math.floor(count / 20000))

@@ -9,6 +9,7 @@ import { GizmoRenderer } from './gpu/gizmo-renderer.ts'
 import { StatsPanel } from './ui/stats-panel.ts'
 import { OrbitCamera } from './camera/orbit-camera.ts'
 import { attachOrbitControls } from './camera/orbit-controls.ts'
+import type { Vec3 } from './math/mat4.ts'
 import { loadPly } from './io/loadPly.ts'
 import { setupPlyDrop } from './io/drop.ts'
 import type { SplatData } from './io/ply.ts'
@@ -130,7 +131,7 @@ function fail(err: unknown) {
 
 let loadToken = 0
 
-async function loadFile(file: File) {
+async function loadFile(file: File, up?: Vec3) {
   const token = ++loadToken
   const mb = (file.size / 2 ** 20).toFixed(1)
   setStatus(`Loading ${file.name} (${mb} MB)…`)
@@ -141,7 +142,7 @@ async function loadFile(file: File) {
     if (data.count === 0) throw new Error('The file contains no splats.')
 
     scene = { name: file.name, data }
-    camera.frame(data.position)
+    camera.frame(data.position, up)
     uploadScene()
     stats.setScene(data.count, data.shDegree)
 
@@ -154,7 +155,37 @@ async function loadFile(file: File) {
   }
 }
 
-setupPlyDrop(loadFile, (reason) => setStatus(reason, 'error'))
+setupPlyDrop((file) => loadFile(file), (reason) => setStatus(reason, 'error'))
 setStatus(IDLE_STATUS)
+
+/** Parses DEV_UP, e.g. "0.027,-0.76,-0.649". Any length works; the camera normalizes it. */
+function parseUp(text: string): Vec3 {
+  const v = text.split(',').map((part) => (part.trim() ? Number(part) : NaN))
+  if (v.length !== 3 || !v.every(Number.isFinite) || Math.hypot(...v) === 0) {
+    throw new Error(`DEV_UP must be three numbers like 0,-1,0 (got "${text}")`)
+  }
+  return v as Vec3
+}
+
+/** Dev only: load the file set as DEV_PLY (with up direction DEV_UP) in .env.local (served by vite.config.ts). */
+async function loadDevPly() {
+  const res = await fetch('/__dev.ply')
+  if (res.status === 204) return // DEV_PLY is not set
+  if (!res.ok) throw new Error(await res.text())
+  const name = decodeURIComponent(res.headers.get('X-File-Name') ?? 'dev.ply')
+  const upText = res.headers.get('X-Scene-Up')
+  const up = upText ? parseUp(decodeURIComponent(upText)) : undefined
+  if (loadToken === 0) setStatus(`Loading ${name}…`)
+  const blob = await res.blob()
+  if (loadToken !== 0) return // a file was dropped meanwhile; keep that one
+  await loadFile(new File([blob], name), up)
+}
+
+if (import.meta.env.DEV) {
+  loadDevPly().catch((err) => {
+    console.error(err)
+    if (loadToken === 0) setStatus(`Auto-load failed: ${err instanceof Error ? err.message : String(err)}`, 'error')
+  })
+}
 
 start().catch(fail)
