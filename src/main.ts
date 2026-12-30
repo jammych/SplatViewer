@@ -4,6 +4,7 @@ import { configureCanvas, observeCanvasSize } from './gpu/canvas.ts'
 import { CameraUniform } from './gpu/camera-uniform.ts'
 import { uploadSplats, type SplatBuffers } from './gpu/splat-buffers.ts'
 import { GpuTimer } from './gpu/gpu-timer.ts'
+import { SplatRenderer } from './gpu/splat-renderer.ts'
 import { StatsPanel } from './ui/stats-panel.ts'
 import { OrbitCamera } from './camera/orbit-camera.ts'
 import { attachOrbitControls } from './camera/orbit-controls.ts'
@@ -24,24 +25,34 @@ let scene: { name: string; data: SplatData } | null = null
 const stats = new StatsPanel()
 
 /** Per-device resources; null while there is no working device. */
-let gpu: { device: GPUDevice; camera: CameraUniform; timer: GpuTimer; splats: SplatBuffers | null } | null = null
+let gpu: {
+  device: GPUDevice
+  camera: CameraUniform
+  timer: GpuTimer
+  renderer: SplatRenderer
+  splats: SplatBuffers | null
+} | null = null
 
 let recoveryAttempts = 0
 
 function uploadScene() {
   if (!gpu || !scene) return
+  gpu.renderer.setScene(null)
   gpu.splats?.destroy()
   gpu.splats = null
   gpu.splats = uploadSplats(gpu.device, scene.data)
+  gpu.renderer.setScene(gpu.splats)
 }
 
 async function start(): Promise<void> {
   const { device } = await initGpu()
-  const { context } = configureCanvas(canvas, device)
+  const { context, format } = configureCanvas(canvas, device)
   const stopObserving = observeCanvasSize(canvas, device)
   const timer = new GpuTimer(device, (timings) => stats.setPassTimings(timings))
   stats.setGpuTimingSupported(timer.supported)
-  gpu = { device, camera: new CameraUniform(device), timer, splats: null }
+  const cameraUniform = new CameraUniform(device)
+  const renderer = new SplatRenderer(device, format, cameraUniform.buffer)
+  gpu = { device, camera: cameraUniform, timer, renderer, splats: null }
 
   if (scene) {
     try {
@@ -62,21 +73,8 @@ async function start(): Promise<void> {
     timer.beginFrame()
 
     const encoder = device.createCommandEncoder({ label: 'frame' })
-    const pass = encoder.beginRenderPass({
-      label: 'clear',
-      timestampWrites: timer.passWrites('clear'),
-      colorAttachments: [
-        {
-          view: context.getCurrentTexture().createView(),
-          clearValue: { r: 0.07, g: 0.07, b: 0.08, a: 1 },
-          loadOp: 'clear',
-          storeOp: 'store',
-        },
-      ],
-    })
-    // Splat rendering plugs in here: gpu.camera.buffer + gpu.splats.
-    // Time each new pass with `timestampWrites: timer.passWrites('<name>')`.
-    pass.end()
+    const view = context.getCurrentTexture().createView()
+    renderer.encode(encoder, view, timer)
     timer.resolve(encoder)
     device.queue.submit([encoder.finish()])
     timer.afterSubmit()

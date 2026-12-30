@@ -95,3 +95,94 @@ export function shCoeffCount(degree: number): number {
 export function shFloatsPerSplat(degree: number): number {
   return 3 * shCoeffCount(degree)
 }
+
+// ---------------------------------------------------------------------------
+// Per-frame pipeline: preprocess → sort → render (src/gpu/splat-renderer.ts)
+// ---------------------------------------------------------------------------
+//
+// The shaders live in src/core/. camera.wgsl and src/core/splat2d.wgsl are prepended
+// to preprocess.wgsl and splat.wgsl when the pipelines are created.
+//
+// Extra GPU memory per splat on top of the attribute buffers: 48 (splats2d)
+// + 2 × 4 (keys A/B) + 2 × 4 (values A/B) = 64 bytes, plus ~1 byte of histograms.
+
+// --- Splat2D (src/core/splat2d.wgsl): written by preprocess, read by splat.wgsl ---
+//
+// struct Splat2D {                offset  size  align
+//   center: vec2<f32>,            0       8     8
+//   radius: f32,                  8       4     4
+//   depth: f32,                   12      4     4
+//   conicOpacity: vec4<f32>,      16      16    16
+//   color: vec4<f32>,             32      16    16
+// }                               struct align 16, size 48
+//
+// Buffer: array<Splat2D>, N elements, usage STORAGE.
+// Change the struct freely, but keep SPLAT2D_SIZE equal to its WGSL size
+// (a multiple of its alignment).
+export const SPLAT2D_SIZE = 48
+
+// --- Preprocess (src/core/preprocess.wgsl), compute, entry point "main" ---
+//
+// @group(0) @binding(0)  var<uniform> camera: Camera                     (camera uniform above)
+// @group(0) @binding(1)  var<uniform> params: PreprocessParams
+// @group(1) @binding(0..4) var<storage, read> position, scale, rotation, opacity, sh: array<f32>
+// @group(2) @binding(0)  var<storage, read_write> splats2d: array<Splat2D>
+// @group(2) @binding(1)  var<storage, read_write> sortKeys: array<u32>    (= keys A)
+// @group(2) @binding(2)  var<storage, read_write> sortValues: array<u32>  (= values A)
+//
+// That is 8 storage buffers, exactly WebGPU's default maxStorageBuffersPerShaderStage.
+// Adding a ninth means requesting a higher limit in src/gpu/device.ts.
+//
+// struct PreprocessParams {       offset  size
+//   count: u32,                   0       4
+//   shDegree: u32,                4       4
+//   _pad0: u32, _pad1: u32,       8       8
+// }                               size 16. Usage UNIFORM | COPY_DST, written on scene load.
+//
+// Dispatch: ceil(N / PREPROCESS_WG_SIZE) workgroups, split into (x, y) with
+// x ≤ maxComputeWorkgroupsPerDimension. Shader index: gid.x + gid.y * nwg.x * WG_SIZE.
+export const PREPROCESS_WG_SIZE = 256
+export const PREPROCESS_PARAMS_SIZE = 16
+
+// --- Radix sort (src/core/sort.wgsl), compute, entry points histogram / scan / scatter ---
+//
+// One bind group layout for all three entry points; one bind group per digit pass:
+// @group(0) @binding(0)  var<uniform> params: SortParams
+// @group(0) @binding(1)  var<storage, read> keysIn: array<u32>
+// @group(0) @binding(2)  var<storage, read> valuesIn: array<u32>
+// @group(0) @binding(3)  var<storage, read_write> keysOut: array<u32>
+// @group(0) @binding(4)  var<storage, read_write> valuesOut: array<u32>
+// @group(0) @binding(5)  var<storage, read_write> histograms: array<u32>
+//
+// Ping-pong: pass p binds (in, out) = (A, B) for even p, (B, A) for odd p.
+// After SORT_PASSES (4, even) passes the sorted values are in values A.
+//
+// keys A/B, values A/B: N × u32 each, usage STORAGE.
+// histograms: SORT_RADIX × numBlocks × u32, digit-major [digit * numBlocks + block], usage STORAGE.
+//
+// struct SortParams {             offset  size
+//   count: u32,                   0       4
+//   shift: u32,                   4       4    (8 * pass index)
+//   numBlocks: u32,               8       4    (ceil(N / SORT_BLOCK_SIZE))
+//   _pad: u32,                    12      4
+// }                               size 16. One uniform buffer per pass, written on scene load.
+//
+// Per pass: histogram (numBlocks workgroups, 2D split like preprocess; block index
+// wid.x + wid.y * nwg.x), scan (SORT_SCAN_WORKGROUPS workgroups), scatter (as histogram).
+// Override constants passed to every sort pipeline: WG_SIZE, ELEMENTS_PER_THREAD.
+export const SORT_WG_SIZE = 256
+export const SORT_ELEMENTS_PER_THREAD = 4
+export const SORT_BLOCK_SIZE = SORT_WG_SIZE * SORT_ELEMENTS_PER_THREAD
+export const SORT_RADIX = 256
+export const SORT_PASSES = 4
+export const SORT_SCAN_WORKGROUPS = 1
+export const SORT_PARAMS_SIZE = 16
+
+// --- Render (src/core/splat.wgsl), entry points vs_main / fs_main ---
+//
+// @group(0) @binding(0)  var<uniform> camera: Camera
+// @group(1) @binding(0)  var<storage, read> splats2d: array<Splat2D>
+// @group(1) @binding(1)  var<storage, read> sortedIndices: array<u32>   (= values A after the sort)
+//
+// Draw: triangle-strip, draw(4, N). No vertex buffers, no depth attachment.
+// Blend state: SPLAT_BLEND in src/gpu/splat-renderer.ts.
