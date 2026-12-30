@@ -1,9 +1,13 @@
 import GUI, { type Controller } from 'lil-gui'
+import type { OrbitCamera } from '../camera/orbit-camera.ts'
 import type { PassTimings } from '../gpu/gpu-timer.ts'
+import { normalize, sub, type Vec3 } from '../math/mat4.ts'
 
 const FPS_INTERVAL_MS = 500
 
-/** lil-gui panel: splat count, FPS and per-pass GPU time. All fields are read-only. */
+const formatVec = (v: Vec3) => v.map((c) => c.toFixed(2)).join(', ')
+
+/** lil-gui panel: splat count, FPS, per-pass GPU time and camera vectors, plus the gizmo toggle. */
 export class StatsPanel {
   private readonly gui = new GUI({ title: 'Splat Lab' })
   private readonly gpuFolder: GUI
@@ -13,7 +17,10 @@ export class StatsPanel {
     fps: '—',
     frame: '—',
     gpuTotal: '—',
+    eye: '—',
+    forward: '—',
   }
+  private readonly options = { gizmo: true }
   private readonly passValues: Record<string, string> = {}
   private readonly passControllers = new Map<string, Controller>()
   private readonly controllers: Controller[] = []
@@ -36,6 +43,11 @@ export class StatsPanel {
 
     this.gpuFolder = this.gui.addFolder('GPU time')
     this.gpuTotal = add('gpuTotal', 'Total', this.gpuFolder)
+
+    const cameraFolder = this.gui.addFolder('Camera (.ply coordinates)')
+    cameraFolder.add(this.options, 'gizmo').name('Show axes')
+    add('eye', 'Position', cameraFolder)
+    add('forward', 'Forward', cameraFolder)
   }
 
   setScene(count: number | null, shDegree: number | null) {
@@ -54,6 +66,17 @@ export class StatsPanel {
     this.frames = 0
     this.fpsStart = now
     this.refresh()
+  }
+
+  get showGizmo(): boolean {
+    return this.options.gizmo
+  }
+
+  /** Reference values for what shaders derive from the view matrix. Shown at the next refresh. */
+  setCamera(camera: OrbitCamera) {
+    const eye = camera.eye()
+    this.values.eye = formatVec(eye)
+    this.values.forward = formatVec(normalize(sub(camera.target, eye)))
   }
 
   /** Whether timestamp queries are available on the current device. */

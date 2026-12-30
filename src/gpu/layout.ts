@@ -186,3 +186,33 @@ export const SORT_PARAMS_SIZE = 16
 //
 // Draw: triangle-strip, draw(4, N). No vertex buffers, no depth attachment.
 // Blend state: SPLAT_BLEND in src/gpu/splat-renderer.ts.
+
+// ---------------------------------------------------------------------------
+// Axis gizmo (src/gpu/gizmo-renderer.ts, WGSL in src/shaders/gizmo.wgsl)
+// ---------------------------------------------------------------------------
+//
+// @group(0) @binding(0)  var<uniform> camera: Camera        (camera uniform above)
+// @group(0) @binding(1)  var<uniform> params: GizmoParams
+//
+// struct GizmoParams {            offset  size  align
+//   origin: vec3<f32>,            0       12    16
+//   axisLength: f32,              12      4     4     (fits in the vec3's padding)
+//   cornerCenter: vec2<f32>,      16      8     8
+//   cornerRadius: f32,            24      4     4
+//   pixelRatio: f32,              28      4     4
+//   basis: mat3x3<f32>,           32      48    16    (3 columns, each padded to 16 bytes)
+// }                               struct align 16, size 80
+// Usage UNIFORM | COPY_DST, written every frame the gizmo is shown.
+//
+// Segment vertex buffer, one element per instance, tightly packed f32s (vertex buffers
+// have no vec3 padding). Usage VERTEX | COPY_DST, written once.
+//   @location(0) axisA: vec3      0       12
+//   @location(1) axisB: vec3      12      12
+//   @location(2) glyphA: vec2     24      8
+//   @location(3) glyphB: vec2     32      8
+//   @location(4) color: vec4      40      16
+//   @location(5) space: f32       56      4     (0 = in the scene, 1 = screen corner)
+//                                 stride 60
+export const GIZMO_PARAMS_SIZE = 80
+export const GIZMO_SEGMENT_FLOATS = 15
+export const GIZMO_SEGMENT_SIZE = GIZMO_SEGMENT_FLOATS * 4

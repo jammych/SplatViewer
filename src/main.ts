@@ -5,6 +5,7 @@ import { CameraUniform } from './gpu/camera-uniform.ts'
 import { uploadSplats, type SplatBuffers } from './gpu/splat-buffers.ts'
 import { GpuTimer } from './gpu/gpu-timer.ts'
 import { SplatRenderer } from './gpu/splat-renderer.ts'
+import { GizmoRenderer } from './gpu/gizmo-renderer.ts'
 import { StatsPanel } from './ui/stats-panel.ts'
 import { OrbitCamera } from './camera/orbit-camera.ts'
 import { attachOrbitControls } from './camera/orbit-controls.ts'
@@ -30,6 +31,7 @@ let gpu: {
   camera: CameraUniform
   timer: GpuTimer
   renderer: SplatRenderer
+  gizmo: GizmoRenderer
   splats: SplatBuffers | null
 } | null = null
 
@@ -52,7 +54,8 @@ async function start(): Promise<void> {
   stats.setGpuTimingSupported(timer.supported)
   const cameraUniform = new CameraUniform(device)
   const renderer = new SplatRenderer(device, format, cameraUniform.buffer)
-  gpu = { device, camera: cameraUniform, timer, renderer, splats: null }
+  const gizmo = new GizmoRenderer(device, format, cameraUniform.buffer)
+  gpu = { device, camera: cameraUniform, timer, renderer, gizmo, splats: null }
 
   if (scene) {
     try {
@@ -69,12 +72,16 @@ async function start(): Promise<void> {
   let frameId = 0
   const frame = (now: number) => {
     stats.tickFrame(now)
+    stats.setCamera(camera)
     gpu!.camera.update(camera, canvas.width, canvas.height)
     timer.beginFrame()
 
     const encoder = device.createCommandEncoder({ label: 'frame' })
     const view = context.getCurrentTexture().createView()
     renderer.encode(encoder, view, timer)
+    if (stats.showGizmo) {
+      gizmo.encode(encoder, view, camera, canvas.width, canvas.height, canvas.width / canvas.clientWidth)
+    }
     timer.resolve(encoder)
     device.queue.submit([encoder.finish()])
     timer.afterSubmit()
