@@ -7,3 +7,9 @@ struct Camera {
   focal: vec2<f32>,      // (fx, fy) in pixels
   viewport: vec2<f32>,   // (width, height) in pixels
 }
+
+fn getCameraPosition(camera: Camera) -> vec3f {
+  // return camera.view[3].xyz;
+  let R = transpose(mat3x3(-camera.view[0].xyz, -camera.view[1].xyz, -camera.view[2].xyz));
+  return R * camera.view[3].xyz;
+}
